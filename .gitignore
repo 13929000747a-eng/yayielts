@@ -39,6 +39,9 @@ lerna-debug.log*
 # Firebase
 .firebase/
 firebase-debug.log
+*-firebase-adminsdk-*.json
+functions/node_modules/
+functions/lib/
 
 # Misc
 .cache

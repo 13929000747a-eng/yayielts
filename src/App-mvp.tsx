@@ -3,8 +3,8 @@ import { IELTSQuestionBank } from "./components/ielts-question-bank-optimized";
 import { IELTSChatInterface } from "./components/ielts-chat-interface";
 import { ProgressTracking } from "./components/progress-tracking";
 import { UnifiedProfile } from "./components/unified-profile";
-import { AuthModal } from "./components/auth-modal-supabase";
-import { supabase } from "./utils/supabase/client";
+import { AuthModal } from "./components/auth-modal-firebase";
+import { authService } from "./utils/firebase";
 
 import {
   Tabs,
@@ -35,45 +35,47 @@ export default function AppMVP() {
   const [activeTab, setActiveTab] = useState("questions");
 
   useEffect(() => {
-    // Check if user is logged in via Supabase
+    // Check if user is logged in via Firebase
     const checkAuth = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.user) {
+      const firebaseUser = authService.getCurrentUser();
+      if (firebaseUser) {
+        const token = await authService.getIdToken();
         const userData: User = {
-          id: session.user.id,
-          email: session.user.email || '',
-          name: session.user.user_metadata?.name || session.user.email?.split('@')[0] || 'User',
-          token: session.access_token
+          id: firebaseUser.uid,
+          email: firebaseUser.email || '',
+          name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'User',
+          token: token || ''
         };
         setCurrentUser(userData);
-        localStorage.setItem('supabase.auth.token', session.access_token);
-        localStorage.setItem('supabase.auth.user', JSON.stringify(session.user));
+        localStorage.setItem('firebase.auth.token', token || '');
+        localStorage.setItem('firebase.auth.user', JSON.stringify(firebaseUser));
       }
     };
 
     checkAuth();
 
     // Listen for auth state changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (event === 'SIGNED_IN' && session?.user) {
+    const unsubscribe = authService.onAuthChange(async (firebaseUser) => {
+      if (firebaseUser) {
+        const token = await authService.getIdToken();
         const userData: User = {
-          id: session.user.id,
-          email: session.user.email || '',
-          name: session.user.user_metadata?.name || session.user.email?.split('@')[0] || 'User',
-          token: session.access_token
+          id: firebaseUser.uid,
+          email: firebaseUser.email || '',
+          name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'User',
+          token: token || ''
         };
         setCurrentUser(userData);
         setShowAuthModal(false);
-        localStorage.setItem('supabase.auth.token', session.access_token);
-        localStorage.setItem('supabase.auth.user', JSON.stringify(session.user));
-      } else if (event === 'SIGNED_OUT') {
+        localStorage.setItem('firebase.auth.token', token || '');
+        localStorage.setItem('firebase.auth.user', JSON.stringify(firebaseUser));
+      } else {
         setCurrentUser(null);
-        localStorage.removeItem('supabase.auth.token');
-        localStorage.removeItem('supabase.auth.user');
+        localStorage.removeItem('firebase.auth.token');
+        localStorage.removeItem('firebase.auth.user');
       }
     });
 
-    return () => subscription.unsubscribe();
+    return () => unsubscribe();
   }, []);
 
   const handleLogin = (userData: User) => {
@@ -82,43 +84,38 @@ export default function AppMVP() {
   };
 
   const handleLogout = async () => {
-    await supabase.auth.signOut();
+    await authService.signOut();
     setCurrentUser(null);
-    localStorage.removeItem('supabase.auth.token');
-    localStorage.removeItem('supabase.auth.user');
+    localStorage.removeItem('firebase.auth.token');
+    localStorage.removeItem('firebase.auth.user');
   };
 
   const handleDemoLogin = async () => {
     console.log('🚀 尝试Demo账户登录...');
-    
+
     // 首先尝试使用真实的邮箱格式
     const demoEmails = [
       'demo@ragbot.com',
       'demo@example.com',
       'demo@test.com'
     ];
-    
+
     for (const email of demoEmails) {
       try {
         console.log(`🔑 尝试邮箱: ${email}`);
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: email,
-          password: 'demo123'
-        });
-        
-        if (data?.user) {
+        const userCredential = await authService.signIn(email, 'demo123');
+
+        if (userCredential.user) {
           console.log('✅ Demo登录成功');
           return; // 成功，退出循环
         }
-        
-        if (error && error.message !== 'Invalid login credentials') {
+      } catch (error: any) {
+        if (error.code !== 'auth/user-not-found' && error.code !== 'auth/wrong-password') {
           console.warn(`⚠️ 邮箱 ${email} 错误:`, error.message);
         }
-      } catch (err) {
-        console.warn(`⚠️ 邮箱 ${email} 异常:`, err);
       }
     }
-    
+
     // 如果所有邮箱都失败，使用本地Demo账户
     console.log('🔄 使用本地Demo账户（离线模式）');
     const demoUser: User = {
@@ -141,9 +138,9 @@ export default function AppMVP() {
             <h2 className="mt-6 text-3xl font-bold text-gray-900">RAGBOT MVP</h2>
             <p className="mt-2 text-gray-600">雅思英语学习助手</p>
           </div>
-          
+
           <div className="space-y-4">
-            <Button 
+            <Button
               onClick={handleDemoLogin}
               className="w-full bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700"
               size="lg"
@@ -151,8 +148,8 @@ export default function AppMVP() {
               <User className="mr-2 h-4 w-4" />
               快速体验（演示账号）
             </Button>
-            
-            <Button 
+
+            <Button
               onClick={() => {
                 console.log('🔑 MVP注册/登录按钮被点击');
                 console.log('当前showAuthModal状态:', showAuthModal);
@@ -163,7 +160,7 @@ export default function AppMVP() {
                   console.log('重新渲染后showAuthModal状态:', showAuthModal);
                 }, 100);
               }}
-              variant="outline" 
+              variant="outline"
               className="w-full"
               size="lg"
             >
@@ -175,14 +172,14 @@ export default function AppMVP() {
             <p>演示账号：demo@ragbot.com / demo123</p>
           </div>
 
-          <AuthModal 
+          <AuthModal
             isOpen={showAuthModal}
             onClose={() => setShowAuthModal(false)}
             onAuthSuccess={(user, token) => {
               const userData: User = {
-                id: user.id,
+                id: user.uid,
                 email: user.email || '',
-                name: user.user_metadata?.name || user.email?.split('@')[0] || 'User',
+                name: user.displayName || user.email?.split('@')[0] || 'User',
                 token: token
               };
               handleLogin(userData);
@@ -206,11 +203,11 @@ export default function AppMVP() {
                 <p className="text-sm text-gray-500">欢迎回来，{currentUser.name}</p>
               </div>
             </div>
-            
+
             <div className="flex items-center space-x-4">
-              <Button 
+              <Button
                 onClick={handleLogout}
-                variant="outline" 
+                variant="outline"
                 size="sm"
               >
                 <LogOut className="mr-2 h-4 w-4" />
@@ -256,9 +253,9 @@ export default function AppMVP() {
           </TabsContent>
 
           <TabsContent value="profile" className="space-y-4">
-            <UnifiedProfile 
+            <UnifiedProfile
               mode="student"
-              accessToken={currentUser.token} 
+              accessToken={currentUser.token}
               onProfileUpdate={(updatedProfile) => {
                 console.log('Profile updated:', updatedProfile);
                 // You can update the current user state here if needed

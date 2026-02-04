@@ -10,14 +10,11 @@ import { toast } from "sonner";
 import {
   TrendingUp,
   Target,
-  Calendar,
   Clock,
-  Award,
   BarChart3,
   PieChart,
   Activity,
   CheckCircle,
-  XCircle,
   RotateCcw,
   BookOpen,
   Mic,
@@ -29,8 +26,7 @@ import {
   RefreshCw
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, PieChart as RechartsPieChart, Cell, RadialBarChart, RadialBar } from "recharts";
-import { supabase } from "../utils/supabase/client";
-import { retryWithBackoff, handleError, CacheManager, ConnectionMonitor } from "../utils/error-handler";
+import { authService, firestoreService, ProgressStats, PracticeSession, Goal, ActivityData } from "../utils/firebase";
 
 interface StudentProfile {
   name: string;
@@ -49,58 +45,6 @@ interface ProgressTrackingProps {
   studentProfile: StudentProfile | null;
 }
 
-interface ProgressStats {
-  totalPracticeTime: number;
-  totalSessions: number;
-  averageScore: number;
-  improvementRate: number;
-  currentStreak: number;
-  longestStreak: number;
-  weaknessAreas: string[];
-  strengthAreas: string[];
-  bandScoreProgress: BandScoreData[];
-}
-
-interface BandScoreData {
-  date: string;
-  fluency: number;
-  lexical: number;
-  grammar: number;
-  pronunciation: number;
-  overall: number;
-}
-
-interface ActivityData {
-  date: string;
-  repetitivePractice: number;
-  sentenceBuilder: number;
-  templates: number;
-  shadowing: number;
-  chat: number;
-}
-
-interface PracticeSession {
-  id: string;
-  type: 'repetitive' | 'sentence-builder' | 'templates' | 'shadowing' | 'chat';
-  score: number;
-  timeSpent: number;
-  date: string;
-  feedback: string;
-  questionId?: string;
-  templateId?: string;
-  contentId?: string;
-}
-
-interface Goal {
-  id: string;
-  type: 'band-score' | 'practice-time' | 'streak' | 'skill-focus';
-  target: number;
-  current: number;
-  deadline: string;
-  description: string;
-  isCompleted: boolean;
-}
-
 export function ProgressTracking({ accessToken, studentProfile }: ProgressTrackingProps) {
   const [progressStats, setProgressStats] = useState<ProgressStats | null>(null);
   const [activityData, setActivityData] = useState<ActivityData[]>([]);
@@ -110,7 +54,7 @@ export function ProgressTracking({ accessToken, studentProfile }: ProgressTracki
   const [selectedMetric, setSelectedMetric] = useState<string>("overall");
   const [loading, setLoading] = useState(false);
 
-  // 数据库集成状态
+  // Database integration status
   const [dbConnected, setDbConnected] = useState<boolean | null>(null);
   const [isCheckingDb, setIsCheckingDb] = useState(false);
   const [useLocalData, setUseLocalData] = useState(false);
@@ -122,25 +66,21 @@ export function ProgressTracking({ accessToken, studentProfile }: ProgressTracki
     }
   }, [accessToken, selectedTimeRange]);
 
-  // 检查数据库连接
+  // Check database connection
   const checkDatabaseConnection = async () => {
     setIsCheckingDb(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session) {
-        // 测试数据库查询
-        const { data, error } = await supabase
-          .from('progress_sessions')
-          .select('count')
-          .limit(1);
-
-        if (error) {
+      const currentUser = authService.getCurrentUser();
+      if (currentUser) {
+        // Test database connection (try fetching stats)
+        try {
+          await firestoreService.getProgressStats(currentUser.uid);
+          setDbConnected(true);
+          setUseLocalData(false);
+        } catch (error) {
           console.warn('Database connection test failed:', error);
           setDbConnected(false);
           setUseLocalData(true);
-        } else {
-          setDbConnected(true);
-          setUseLocalData(false);
         }
       } else {
         setDbConnected(false);
@@ -160,98 +100,56 @@ export function ProgressTracking({ accessToken, studentProfile }: ProgressTracki
 
     setLoading(true);
     try {
-      // 优先使用数据库，失败时回退到API
       if (dbConnected && !useLocalData) {
         await loadFromDatabase();
       } else {
-        await loadFromAPI();
+        // Fallback or empty state
+        loadLocalData();
       }
     } catch (error) {
       console.error("Failed to load progress data:", error);
       toast.error("Failed to load progress data");
-
-      // 尝试使用本地数据作为最后手段
       loadLocalData();
     } finally {
       setLoading(false);
     }
   };
 
-  // 从数据库加载数据
+  // Load data from database
   const loadFromDatabase = async () => {
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) throw new Error('No session');
+      const currentUser = authService.getCurrentUser();
+      if (!currentUser) throw new Error('No session');
 
-      const userId = session.user.id;
+      const userId = currentUser.uid;
 
-      // 使用重试机制加载数据
-      const [statsData, activityData, sessionsData, goalsData] = await Promise.all([
-        retryWithBackoff(() => loadStatsFromDB(userId)),
-        retryWithBackoff(() => loadActivityFromDB(userId)),
-        retryWithBackoff(() => loadSessionsFromDB(userId)),
-        retryWithBackoff(() => loadGoalsFromDB(userId))
+      // Parallel data loading
+      const [statsData, sessionsData, goalsData] = await Promise.all([
+        firestoreService.getProgressStats(userId),
+        firestoreService.getProgressSessions(userId),
+        firestoreService.getGoals(userId)
       ]);
 
-      setProgressStats(statsData);
-      setActivityData(activityData);
-      setRecentSessions(sessionsData);
-      setGoals(goalsData);
+      // Activity data calculation or separate fetching if structured in subcollection
+      // For now, we stub activity data or fetch if implemented. 
+      // firestoreService.getActivityData needs startDate.
+      const activityData = await firestoreService.getActivityData(userId, getDateRange(selectedTimeRange));
 
-      toast.success("数据已从数据库加载");
+      if (statsData) setProgressStats(statsData);
+      if (sessionsData) setRecentSessions(sessionsData);
+      if (goalsData) setGoals(goalsData);
+      if (activityData) setActivityData(activityData as ActivityData[]);
+
+      // toast.success("Data updated");
     } catch (error) {
-      console.warn('Database load failed, falling back to API:', error);
-      await loadFromAPI();
+      console.error('Database load failed:', error);
+      toast.error("Failed to load data from database");
     }
   };
 
-  // 从API加载数据
-  const loadFromAPI = async () => {
-    try {
-      const [statsRes, activityRes, sessionsRes, goalsRes] = await Promise.all([
-        fetch(`https://mpcmfurmftwlfpspiqfo.supabase.co/functions/v1/make-server-b46cb5cb/progress/stats?timeRange=${selectedTimeRange}`, {
-          headers: { 'Authorization': `Bearer ${accessToken}` },
-        }),
-        fetch(`https://mpcmfurmftwlfpspiqfo.supabase.co/functions/v1/make-server-b46cb5cb/progress/activity?timeRange=${selectedTimeRange}`, {
-          headers: { 'Authorization': `Bearer ${accessToken}` },
-        }),
-        fetch(`https://mpcmfurmftwlfpspiqfo.supabase.co/functions/v1/make-server-b46cb5cb/progress/sessions?limit=20`, {
-          headers: { 'Authorization': `Bearer ${accessToken}` },
-        }),
-        fetch(`https://mpcmfurmftwlfpspiqfo.supabase.co/functions/v1/make-server-b46cb5cb/progress/goals`, {
-          headers: { 'Authorization': `Bearer ${accessToken}` },
-        }),
-      ]);
-
-      if (statsRes.ok) {
-        const data = await statsRes.json();
-        setProgressStats(data.stats);
-      }
-
-      if (activityRes.ok) {
-        const data = await activityRes.json();
-        setActivityData(data.activity || []);
-      }
-
-      if (sessionsRes.ok) {
-        const data = await sessionsRes.json();
-        setRecentSessions(data.sessions || []);
-      }
-
-      if (goalsRes.ok) {
-        const data = await goalsRes.json();
-        setGoals(data.goals || []);
-      }
-
-      toast.info("数据已从API加载");
-    } catch (error) {
-      throw error; // 重新抛出错误，让上层处理
-    }
-  };
-
-  // 加载本地数据作为最后手段
+  // Load local data as fallback
   const loadLocalData = () => {
-    // 从localStorage加载缓存的进度数据
+    // Load cached progress data from localStorage
     const cachedData = localStorage.getItem('ielts-progress-cache');
     if (cachedData) {
       try {
@@ -260,61 +158,14 @@ export function ProgressTracking({ accessToken, studentProfile }: ProgressTracki
         setActivityData(data.activity || []);
         setRecentSessions(data.sessions || []);
         setGoals(data.goals || []);
-        toast.info("使用缓存的本地数据");
+        toast.info("Using cached local data");
       } catch (error) {
         console.warn('Failed to parse cached data:', error);
       }
     }
   };
 
-  // 数据库查询函数
-  const loadStatsFromDB = async (userId: string): Promise<ProgressStats | null> => {
-    const { data, error } = await supabase
-      .from('progress_stats')
-      .select('*')
-      .eq('user_id', userId)
-      .single();
-
-    if (error) throw error;
-    return data;
-  };
-
-  const loadActivityFromDB = async (userId: string): Promise<ActivityData[]> => {
-    const { data, error } = await supabase
-      .from('progress_activity')
-      .select('*')
-      .eq('user_id', userId)
-      .gte('date', getDateRange(selectedTimeRange))
-      .order('date', { ascending: true });
-
-    if (error) throw error;
-    return data || [];
-  };
-
-  const loadSessionsFromDB = async (userId: string): Promise<PracticeSession[]> => {
-    const { data, error } = await supabase
-      .from('progress_sessions')
-      .select('*')
-      .eq('user_id', userId)
-      .order('date', { ascending: false })
-      .limit(20);
-
-    if (error) throw error;
-    return data || [];
-  };
-
-  const loadGoalsFromDB = async (userId: string): Promise<Goal[]> => {
-    const { data, error } = await supabase
-      .from('progress_goals')
-      .select('*')
-      .eq('user_id', userId)
-      .order('deadline', { ascending: true });
-
-    if (error) throw error;
-    return data || [];
-  };
-
-  // 获取日期范围
+  // Get date range
   const getDateRange = (timeRange: string): string => {
     const now = new Date();
     switch (timeRange) {
@@ -330,58 +181,30 @@ export function ProgressTracking({ accessToken, studentProfile }: ProgressTracki
   };
 
   const exportProgressReport = async () => {
-    if (!accessToken) return;
-
-    try {
-      const response = await fetch(`https://mpcmfurmftwlfpspiqfo.supabase.co/functions/v1/make-server-b46cb5cb/progress/export`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          timeRange: selectedTimeRange,
-          includeDetailedSessions: true,
-          format: 'pdf',
-        }),
-      });
-
-      if (response.ok) {
-        const blob = await response.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `ielts-progress-report-${new Date().toISOString().split('T')[0]}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        toast.success("Progress report exported!");
-      }
-    } catch (error) {
-      console.error("Failed to export report:", error);
-      toast.error("Failed to export report");
-    }
+    toast.info("Export report feature coming soon (Cloud Functions)");
+    // TODO: Implement with Firebase Cloud Functions
   };
 
   const createNewGoal = async (goalData: Partial<Goal>) => {
-    if (!accessToken) return;
+    const currentUser = authService.getCurrentUser();
+    if (!currentUser) return;
 
     try {
-      const response = await fetch(`https://mpcmfurmftwlfpspiqfo.supabase.co/functions/v1/make-server-b46cb5cb/progress/goals`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(goalData),
-      });
+      const fullGoal: Goal = {
+        type: goalData.type || 'skill-focus',
+        target: goalData.target || 0,
+        current: 0,
+        deadline: goalData.deadline || new Date().toISOString(),
+        description: goalData.description || '',
+        isCompleted: false,
+        ...goalData
+      } as Goal;
 
-      if (response.ok) {
-        const data = await response.json();
-        setGoals(prev => [...prev, data.goal]);
-        toast.success("Goal created!");
-      }
+      const newGoalId = await firestoreService.addGoal(currentUser.uid, fullGoal);
+
+      const newGoalWithId = { ...fullGoal, id: newGoalId };
+      setGoals(prev => [...prev, newGoalWithId]);
+      toast.success("Goal created successfully!");
     } catch (error) {
       console.error("Failed to create goal:", error);
       toast.error("Failed to create goal");
@@ -448,7 +271,7 @@ export function ProgressTracking({ accessToken, studentProfile }: ProgressTracki
               <TabsTrigger value="sessions">Session History</TabsTrigger>
             </TabsList>
 
-            {/* 数据库连接状态 */}
+            {/* Database Connection Status */}
             {dbConnected !== null && (
               <div className="flex items-center gap-2">
                 <Badge
@@ -462,7 +285,7 @@ export function ProgressTracking({ accessToken, studentProfile }: ProgressTracki
                   ) : (
                     <WifiOff className="w-3 h-3" />
                   )}
-                  {isCheckingDb ? "检查中..." : dbConnected ? "数据库已连接" : "离线模式"}
+                  {isCheckingDb ? "Checking..." : dbConnected ? "DB Connected" : "Offline Mode"}
                 </Badge>
 
                 {!dbConnected && !isCheckingDb && (
@@ -473,7 +296,7 @@ export function ProgressTracking({ accessToken, studentProfile }: ProgressTracki
                     className="h-6 text-xs"
                   >
                     <RefreshCw className="w-3 h-3 mr-1" />
-                    重试
+                    Retry
                   </Button>
                 )}
               </div>
@@ -794,7 +617,7 @@ export function ProgressTracking({ accessToken, studentProfile }: ProgressTracki
                     <span>Learning Goals</span>
                     <Button onClick={() => {
                       // Open goal creation modal
-                      toast.info("Goal creation modal would open here");
+                      toast.info("Goal creation modal coming soon");
                     }}>
                       <Target className="w-4 h-4 mr-2" />
                       Add Goal

@@ -1,21 +1,59 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Default rule: deny all access
-    match /{document=**} {
-      allow read, write: if false;
+    // Helper function to check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
     }
     
-    // Users collection - users can read/write their own data
+    // Helper function to check if user owns the document
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+    
+    // Users collection
     match /users/{userId} {
-      allow read: if request.auth != null && request.auth.uid == userId;
-      allow write: if request.auth != null && request.auth.uid == userId;
+      // Users can read and write their own profile
+      allow read, write: if isAuthenticated() && isOwner(userId);
+      
+      // User subcollections
+      match /progress/{document=**} {
+        allow read, write: if isAuthenticated() && isOwner(userId);
+      }
+      
+      match /sessions/{document=**} {
+        allow read, write: if isAuthenticated() && isOwner(userId);
+      }
+      
+      match /goals/{document=**} {
+        allow read, write: if isAuthenticated() && isOwner(userId);
+      }
+      
+      match /activities/{document=**} {
+        allow read, write: if isAuthenticated() && isOwner(userId);
+      }
     }
     
-    // Example: Public read, authenticated write
-    // match /public/{document=**} {
-    //   allow read: if true;
-    //   allow write: if request.auth != null;
-    // }
+    // Verification codes (only Cloud Functions can write)
+    match /verifications/{userId} {
+      allow read: if isAuthenticated() && isOwner(userId);
+      // Write is handled by Cloud Functions with admin SDK
+    }
+    
+    // Public questions collection (read-only for authenticated users)
+    match /questions/{questionId} {
+      allow read: if isAuthenticated();
+      // Write is handled by admin
+    }
+    
+    // Public songs collection (read-only for authenticated users)
+    match /songs/{songId} {
+      allow read: if isAuthenticated();
+    }
+    
+    // Public templates collection (read-only for authenticated users)
+    match /templates/{templateId} {
+      allow read: if isAuthenticated();
+    }
   }
 }

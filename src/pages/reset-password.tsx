@@ -5,62 +5,54 @@ import { Label } from "../components/ui/label";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Loader2, AlertCircle, CheckCircle, Eye, EyeOff } from "lucide-react";
-import { supabase } from "../utils/supabase/client";
+import { authService } from "../utils/firebase";
 
 export default function ResetPassword() {
   const [isLoading, setIsLoading] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(true);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [email, setEmail] = useState("");
+  const [oobCode, setOobCode] = useState("");
+
   const [formData, setFormData] = useState({
     password: "",
     confirmPassword: "",
   });
 
-  // 导航到主页的函数
-  const navigateToHome = () => {
-    window.location.href = "/";
+  // Navigate to auth page (login)
+  const navigateToLogin = () => {
+    window.location.href = "/auth";
   };
 
-  // 检查当前会话状态
-  const [sessionChecked, setSessionChecked] = useState(false);
-
   useEffect(() => {
-    const checkSession = async () => {
+    const verifyResetCode = async () => {
+      // Get the action code from the URL parameter
+      const urlParams = new URLSearchParams(window.location.search);
+      const code = urlParams.get('oobCode');
+
+      if (!code) {
+        setIsVerifying(false);
+        setError("Invalid or missing reset code. Please allow the link from your email.");
+        return;
+      }
+
+      setOobCode(code);
+
       try {
-        // Supabase 会自动从 URL hash 中提取 token 并设置会话
-        const { data: { session }, error } = await supabase.auth.getSession();
-        
-        if (error) {
-          console.error('会话检查错误:', error);
-          setError("Invalid or expired reset link");
-        } else if (!session) {
-          // 如果没有会话，尝试从 URL hash 中恢复
-          const { error: recoverError } = await supabase.auth.getSession();
-          if (recoverError) {
-            setError("Invalid or expired reset link");
-          } else {
-            // 再次检查会话
-            const { data: { session: recoveredSession } } = await supabase.auth.getSession();
-            if (!recoveredSession) {
-              setError("Please use the link from your email to reset password");
-            }
-          }
-        }
-        
-        console.log('🔍 当前 URL:', window.location.href);
-        console.log('📋 会话状态:', session ? 'Active' : 'None');
-        
-      } catch (err) {
-        console.error('会话检查异常:', err);
-        setError("Failed to verify reset link");
-      } finally {
-        setSessionChecked(true);
+        const userEmail = await authService.verifyPasswordResetCode(code);
+        setEmail(userEmail);
+        setIsVerifying(false);
+      } catch (error: any) {
+        console.error('Verify code error:', error);
+        setIsVerifying(false);
+        setError("Invalid or expired reset link. Please try resetting your password again.");
       }
     };
 
-    checkSession();
+    verifyResetCode();
   }, []);
 
   const handleInputChange = (field: keyof typeof formData, value: string) => {
@@ -89,44 +81,44 @@ export default function ResetPassword() {
 
   const handleResetPassword = async () => {
     if (!validateForm()) return;
+    if (!oobCode) return;
 
     setIsLoading(true);
     setError("");
 
     try {
-      // 直接更新用户密码 - Supabase 会自动处理会话
-      const { error } = await supabase.auth.updateUser({
-        password: formData.password,
-      });
-
-      if (error) {
-        throw error;
-      }
-
+      await authService.confirmPasswordReset(oobCode, formData.password);
       setSuccess(true);
     } catch (error: any) {
-      let errorMessage = error.message || "Failed to reset password";
-      
-      const errorMappings = [
-        { match: "Invalid session", message: "Invalid or expired reset link" },
-        { match: "token", message: "Reset link has expired" },
-        { match: "Password should be", message: "Password is too weak" },
-        { match: "Unauthorized", message: "Please use the link from your email" }
-      ];
+      console.error('Reset password error:', error);
+      let errorMessage = "Failed to reset password";
 
-      const matchedError = errorMappings.find(mapping => 
-        errorMessage.toLowerCase().includes(mapping.match.toLowerCase())
-      );
-      
-      setError(matchedError?.message || errorMessage);
+      if (error.code === 'auth/expired-action-code') {
+        errorMessage = "The reset link has expired. Please request a new one.";
+      } else if (error.code === 'auth/invalid-action-code') {
+        errorMessage = "The reset link is invalid.";
+      } else if (error.code === 'auth/weak-password') {
+        errorMessage = "Password is too weak. Please choose a stronger password.";
+      }
+
+      setError(errorMessage);
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleBackToLogin = () => {
-    navigateToHome();
-  };
+  if (isVerifying) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background p-4">
+        <Card className="w-full max-w-md">
+          <CardContent className="flex flex-col items-center justify-center p-6 space-y-4">
+            <Loader2 className="w-8 h-8 animate-spin text-primary" />
+            <p className="text-muted-foreground">Verifying secure link...</p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   if (success) {
     return (
@@ -142,7 +134,7 @@ export default function ResetPassword() {
             <p className="text-muted-foreground">
               Your password has been successfully reset. You can now sign in with your new password.
             </p>
-            <Button onClick={handleBackToLogin} className="w-full">
+            <Button onClick={navigateToLogin} className="w-full">
               Back to Sign In
             </Button>
           </CardContent>
@@ -159,7 +151,11 @@ export default function ResetPassword() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="bg-muted/50 rounded-lg p-3 text-sm text-muted-foreground">
-            🔒 Enter your new password below. Make sure it's at least 6 characters long.
+            {email ? (
+              <p>Resetting password for <strong>{email}</strong></p>
+            ) : (
+              <p>🔒 Enter your new password below. Make sure it's at least 6 characters long.</p>
+            )}
           </div>
 
           {error && (
@@ -178,7 +174,7 @@ export default function ResetPassword() {
                   type={showPassword ? "text" : "password"}
                   value={formData.password}
                   onChange={(e) => handleInputChange("password", e.target.value)}
-                  disabled={isLoading}
+                  disabled={isLoading || !!error && !oobCode}
                   placeholder="Enter new password"
                   className="pr-10"
                 />
@@ -202,7 +198,7 @@ export default function ResetPassword() {
                   type={showConfirmPassword ? "text" : "password"}
                   value={formData.confirmPassword}
                   onChange={(e) => handleInputChange("confirmPassword", e.target.value)}
-                  disabled={isLoading}
+                  disabled={isLoading || !!error && !oobCode}
                   placeholder="Confirm new password"
                   className="pr-10"
                 />
@@ -218,9 +214,9 @@ export default function ResetPassword() {
               </div>
             </div>
 
-            <Button 
-              onClick={handleResetPassword} 
-              disabled={isLoading || !sessionChecked || error} 
+            <Button
+              onClick={handleResetPassword}
+              disabled={isLoading || !!error && !oobCode}
               className="w-full"
             >
               {isLoading ? (
@@ -229,9 +225,9 @@ export default function ResetPassword() {
               Reset Password
             </Button>
 
-            <Button 
-              variant="outline" 
-              onClick={handleBackToLogin} 
+            <Button
+              variant="outline"
+              onClick={navigateToLogin}
               className="w-full"
             >
               Back to Sign In

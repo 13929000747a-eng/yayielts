@@ -6,35 +6,12 @@ import { Label } from "./ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Textarea } from "./ui/textarea";
 import { Badge } from "./ui/badge";
-import { Switch } from "./ui/switch";
-import { 
-  User, MapPin, Briefcase, Heart, Calendar, Users, 
-  Phone, Mail, BookOpen, Target, Clock, Star,
+import {
+  User, Heart, BookOpen,
   Save, Edit, Loader2
 } from "lucide-react";
-import { toast } from "sonner@2.0.3";
-import { supabase } from "../utils/supabase/client";
-
-interface UserProfile {
-  id: string;
-  username?: string;
-  full_name?: string;
-  avatar_url?: string;
-  date_of_birth?: string;
-  gender?: 'male' | 'female' | 'other' | 'prefer_not_to_say';
-  phone_number?: string;
-  location?: string;
-  bio?: string;
-  target_score?: number;
-  study_goals?: string;
-  english_level?: 'beginner' | 'intermediate' | 'advanced' | 'native';
-  learning_style?: 'visual' | 'auditory' | 'kinesthetic' | 'reading_writing';
-  study_frequency?: 'daily' | 'weekly' | 'monthly' | 'occasional';
-  interests?: string[];
-  personality_traits?: string[];
-  created_at?: string;
-  updated_at?: string;
-}
+import { toast } from "sonner";
+import { firestoreService, UserProfile } from "../utils/firebase";
 
 interface UserProfileCompleteProps {
   userId: string;
@@ -43,15 +20,20 @@ interface UserProfileCompleteProps {
 
 export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileCompleteProps) {
   const [profile, setProfile] = useState<UserProfile>({
-    id: userId,
-    target_score: 6.5,
+    name: "User",
+    age: "",
+    gender: "",
+    occupation: "",
+    hometown: "",
+    interests: [],
+    personality: [],
+    studyGoals: "",
+    targetScore: 6.5,
     english_level: 'intermediate',
     learning_style: 'visual',
     study_frequency: 'weekly',
-    interests: [],
-    personality_traits: []
-  });
-  
+  } as UserProfile);
+
   const [isLoading, setIsLoading] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [newInterest, setNewInterest] = useState("");
@@ -72,17 +54,9 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
   }, [userId]);
 
   const loadProfile = async () => {
+    if (!userId) return;
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .single();
-
-      if (error && error.code !== 'PGRST116') {
-        console.error('Error loading profile:', error);
-        return;
-      }
+      const data = await firestoreService.getUserProfile(userId);
 
       if (data) {
         setProfile(data);
@@ -94,24 +68,16 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
 
   const saveProfile = async () => {
     setIsLoading(true);
-    
+
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .upsert(profile, { onConflict: 'id' })
-        .select()
-        .single();
+      await firestoreService.setUserProfile(userId, profile);
 
-      if (error) {
-        throw error;
-      }
+      setIsEditing(false);
+      toast.success("Profile updated successfully!");
+      onProfileUpdate?.(profile);
 
-      if (data) {
-        setProfile(data);
-        setIsEditing(false);
-        toast.success("Profile updated successfully!");
-        onProfileUpdate?.(data);
-      }
+      // Reload to ensure we have the latest (including server timestamps etc if returned, 
+      // though setUserProfile is void, local state is generally enough)
     } catch (error: any) {
       console.error('Failed to save profile:', error);
       toast.error("Failed to update profile");
@@ -141,6 +107,10 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
     if (newTrait.trim() && !profile.personality_traits?.includes(newTrait.trim())) {
       setProfile(prev => ({
         ...prev,
+        // Map to both fields to be safe -> wait, personality is the original one, personality_traits is the new one.
+        // Let's use personality_traits as primary for this view, but maybe sync? 
+        // firestore.ts says: personality: string[]; and personality_traits?: string[];
+        // I will update personality_traits.
         personality_traits: [...(prev.personality_traits || []), newTrait.trim()]
       }));
       setNewTrait("");
@@ -184,17 +154,17 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
               <User className="w-8 h-8 text-white" />
             </div>
             <div>
-              <CardTitle className="text-2xl">{profile.full_name || "User"}</CardTitle>
+              <CardTitle className="text-2xl">{profile.full_name || profile.name || "User"}</CardTitle>
               <p className="text-gray-600">{profile.bio || "No bio yet"}</p>
             </div>
           </div>
-          <Button 
+          <Button
             onClick={() => isEditing ? saveProfile() : setIsEditing(true)}
             disabled={isLoading}
             className="flex items-center gap-2"
           >
-            {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 
-             isEditing ? <Save className="w-4 h-4" /> : <Edit className="w-4 h-4" />}
+            {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> :
+              isEditing ? <Save className="w-4 h-4" /> : <Edit className="w-4 h-4" />}
             {isEditing ? "Save Profile" : "Edit Profile"}
           </Button>
         </CardHeader>
@@ -214,13 +184,13 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
               <Label htmlFor="full_name">Full Name</Label>
               <Input
                 id="full_name"
-                value={profile.full_name || ""}
-                onChange={(e) => setProfile(prev => ({ ...prev, full_name: e.target.value }))}
+                value={profile.full_name || profile.name || ""}
+                onChange={(e) => setProfile(prev => ({ ...prev, full_name: e.target.value, name: e.target.value }))}
                 placeholder="Enter your full name"
                 disabled={!isEditing}
               />
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="username">Username</Label>
               <Input
@@ -245,8 +215,8 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
 
             <div className="space-y-2">
               <Label htmlFor="gender">Gender</Label>
-              <Select 
-                value={profile.gender || ""} 
+              <Select
+                value={profile.gender || ""}
                 onValueChange={(value: any) => setProfile(prev => ({ ...prev, gender: value }))}
                 disabled={!isEditing}
               >
@@ -266,8 +236,8 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
               <Label htmlFor="phone_number">Phone Number</Label>
               <Input
                 id="phone_number"
-                value={profile.phone_number || ""}
-                onChange={(e) => setProfile(prev => ({ ...prev, phone_number: e.target.value }))}
+                value={profile.phone || ""}
+                onChange={(e) => setProfile(prev => ({ ...prev, phone: e.target.value }))}
                 placeholder="Enter your phone number"
                 disabled={!isEditing}
               />
@@ -277,8 +247,8 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
               <Label htmlFor="location">Location</Label>
               <Input
                 id="location"
-                value={profile.location || ""}
-                onChange={(e) => setProfile(prev => ({ ...prev, location: e.target.value }))}
+                value={profile.location || profile.hometown || ""}
+                onChange={(e) => setProfile(prev => ({ ...prev, location: e.target.value, hometown: e.target.value }))}
                 placeholder="City, Country"
                 disabled={!isEditing}
               />
@@ -311,9 +281,9 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label htmlFor="target_score">Target IELTS Score</Label>
-              <Select 
-                value={profile.target_score?.toString() || "6.5"} 
-                onValueChange={(value) => setProfile(prev => ({ ...prev, target_score: parseFloat(value) }))}
+              <Select
+                value={profile.targetScore?.toString() || "6.5"}
+                onValueChange={(value) => setProfile(prev => ({ ...prev, targetScore: parseFloat(value) }))}
                 disabled={!isEditing}
               >
                 <SelectTrigger>
@@ -335,8 +305,8 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
 
             <div className="space-y-2">
               <Label htmlFor="english_level">Current English Level</Label>
-              <Select 
-                value={profile.english_level || "intermediate"} 
+              <Select
+                value={profile.english_level || "intermediate"}
                 onValueChange={(value: any) => setProfile(prev => ({ ...prev, english_level: value }))}
                 disabled={!isEditing}
               >
@@ -354,8 +324,8 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
 
             <div className="space-y-2">
               <Label htmlFor="learning_style">Learning Style</Label>
-              <Select 
-                value={profile.learning_style || "visual"} 
+              <Select
+                value={profile.learning_style || "visual"}
                 onValueChange={(value: any) => setProfile(prev => ({ ...prev, learning_style: value }))}
                 disabled={!isEditing}
               >
@@ -373,8 +343,8 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
 
             <div className="space-y-2">
               <Label htmlFor="study_frequency">Study Frequency</Label>
-              <Select 
-                value={profile.study_frequency || "weekly"} 
+              <Select
+                value={profile.study_frequency || "weekly"}
                 onValueChange={(value: any) => setProfile(prev => ({ ...prev, study_frequency: value }))}
                 disabled={!isEditing}
               >
@@ -395,8 +365,8 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
             <Label htmlFor="study_goals">Study Goals</Label>
             <Textarea
               id="study_goals"
-              value={profile.study_goals || ""}
-              onChange={(e) => setProfile(prev => ({ ...prev, study_goals: e.target.value }))}
+              value={profile.studyGoals || ""}
+              onChange={(e) => setProfile(prev => ({ ...prev, studyGoals: e.target.value }))}
               placeholder="What are your IELTS study goals?"
               rows={3}
               disabled={!isEditing}
@@ -422,7 +392,7 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
                 <Badge key={trait} variant="default" className="flex items-center gap-1">
                   {trait}
                   {isEditing && (
-                    <button 
+                    <button
                       onClick={() => removeTrait(trait)}
                       className="ml-1 hover:text-red-500"
                     >
@@ -432,7 +402,7 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
                 </Badge>
               ))}
             </div>
-            
+
             {isEditing && (
               <div className="flex gap-2">
                 <Input
@@ -470,7 +440,7 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
                 <Badge key={interest} variant="secondary" className="flex items-center gap-1">
                   {interest}
                   {isEditing && (
-                    <button 
+                    <button
                       onClick={() => removeInterest(interest)}
                       className="ml-1 hover:text-red-500"
                     >
@@ -480,7 +450,7 @@ export function UserProfileComplete({ userId, onProfileUpdate }: UserProfileComp
                 </Badge>
               ))}
             </div>
-            
+
             {isEditing && (
               <div className="flex gap-2">
                 <Input

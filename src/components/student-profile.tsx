@@ -7,8 +7,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Textarea } from "./ui/textarea";
 import { Badge } from "./ui/badge";
 import { User, MapPin, Briefcase, Heart, Calendar, Users } from "lucide-react";
-import { toast } from "sonner@2.0.3";
-import { supabase } from "../utils/supabase/client";
+import { toast } from "sonner";
+import { authService, firestoreService, UserProfile } from "../utils/firebase";
 
 interface StudentProfile {
   id?: string;
@@ -51,57 +51,48 @@ export function StudentProfile({ accessToken, onProfileUpdate }: StudentProfileP
   ];
 
   const commonInterests = [
-    "Reading", "Travel", "Music", "Sports", "Cooking", "Technology", "Art", 
+    "Reading", "Travel", "Music", "Sports", "Cooking", "Technology", "Art",
     "Photography", "Movies", "Gaming", "Languages", "History", "Science", "Fashion"
   ];
 
   useEffect(() => {
     // Get current user
     const getCurrentUser = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
+      const user = authService.getCurrentUser();
       if (user) {
-        setUserId(user.id);
-        loadProfile(user.id);
+        setUserId(user.uid);
+        loadProfile(user.uid);
       }
     };
-    
+
     getCurrentUser();
   }, [accessToken]);
 
   const loadProfile = async (currentUserId: string) => {
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', currentUserId)
-        .single();
-
-      if (error && error.code !== 'PGRST116') {
-        console.error('Error loading profile:', error);
-        return;
-      }
+      const data = await firestoreService.getUserProfile(currentUserId);
 
       if (data) {
         // Map database fields to component fields
         const mappedProfile: StudentProfile = {
-          id: data.id,
-          name: data.full_name || "",
-          age: data.age?.toString() || "",
+          id: currentUserId,
+          name: data.name || "",
+          age: data.age || "",
           gender: data.gender || "",
           occupation: data.occupation || "",
-          hometown: data.location || "",
+          hometown: data.hometown || "",
           interests: data.interests || [],
-          personality: data.personality_traits || [],
-          studyGoals: data.study_goals || "",
-          targetScore: data.target_score?.toString() || "7.0"
+          personality: data.personality || [],
+          studyGoals: data.studyGoals || "",
+          targetScore: data.targetScore || "7.0"
         };
-        
+
         setProfile(mappedProfile);
         onProfileUpdate?.(mappedProfile);
       } else {
         // Create default profile if none exists
         const defaultProfile: StudentProfile = {
-          name: "",
+          name: authService.getCurrentUser()?.displayName || "",
           age: "",
           gender: "",
           occupation: "",
@@ -127,33 +118,27 @@ export function StudentProfile({ accessToken, onProfileUpdate }: StudentProfileP
     setIsLoading(true);
     try {
       // Map component fields to database fields
-      const profileData = {
-        id: userId,
-        full_name: profile.name,
-        age: profile.age ? parseInt(profile.age) : null,
+      const profileData: UserProfile = {
+        name: profile.name,
+        age: profile.age,
         gender: profile.gender,
         occupation: profile.occupation,
-        location: profile.hometown,
+        hometown: profile.hometown,
         interests: profile.interests,
-        personality_traits: profile.personality,
-        study_goals: profile.studyGoals,
-        target_score: parseFloat(profile.targetScore) || 7.0,
-        updated_at: new Date().toISOString()
+        personality: profile.personality,
+        studyGoals: profile.studyGoals,
+        targetScore: profile.targetScore
       };
 
-      const { data, error } = await supabase
-        .from('profiles')
-        .upsert(profileData, { onConflict: 'id' })
-        .select()
-        .single();
+      await firestoreService.setUserProfile(userId, profileData);
 
-      if (error) {
-        throw error;
-      }
+      toast.success("档案保存成功！ Profile saved successfully!");
+      onProfileUpdate?.(profile);
 
-      if (data) {
-        toast.success("档案保存成功！ Profile saved successfully!");
-        onProfileUpdate?.(profile);
+      // Also update auth profile name if changed
+      if (profile.name !== authService.getCurrentUser()?.displayName) {
+        // Note: We'd need to add updateProfile to authService if we want to sync this
+        // await authService.updateProfile({ displayName: profile.name });
       }
     } catch (error: any) {
       console.error('Failed to save profile:', error);
@@ -316,7 +301,7 @@ export function StudentProfile({ accessToken, onProfileUpdate }: StudentProfileP
               <Heart className="w-4 h-4" />
               Interests & Hobbies
             </Label>
-            
+
             {/* Common Interests */}
             <div className="mb-3">
               <p className="text-sm text-muted-foreground mb-2">Quick add:</p>
@@ -344,7 +329,7 @@ export function StudentProfile({ accessToken, onProfileUpdate }: StudentProfileP
               />
               <Button onClick={addInterest} variant="outline">Add</Button>
             </div>
-            
+
             {/* Selected Interests */}
             <div className="flex flex-wrap gap-2">
               {profile.interests.map((interest) => (
