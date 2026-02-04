@@ -1,0 +1,8 @@
+已完成清理：
+- 删除了 /components/connection-status.tsx 组件
+- 删除了 /components/offline-notice.tsx 组件  
+- 移除了 utils/api-config.ts 中的 testApiConnectivity 和 debugApiConnectivity 函数
+- 清理了 App.tsx 中所有连接状态相关的代码
+- 删除了后端健康检查端点 /make-server-ec0a85fe/health
+
+所有连接状态功能已完全移除！
